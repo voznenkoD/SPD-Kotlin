@@ -12,14 +12,14 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import org.xebia.spdmanager.ui.theme.*
 import org.xebia.spdmanager.ui.theme.Typography as AppTypography
-import org.xebia.spdmanager.audioplayer.SingleFilePlayer
+import org.xebia.spdmanager.audioplayer.Transport
+import org.xebia.spdmanager.audioplayer.WavePlayer
 import org.xebia.spdmanager.audioplayer.readWavFile
 import org.xebia.spdmanager.model.Device
 import org.xebia.spdmanager.model.Wave
 import org.xebia.spdmanager.ui.components.wave.WaveParamKnobs
 import org.xebia.spdmanager.ui.waveform.DisplayWaveformWithGrid
 import java.io.File
-import kotlin.time.Duration.Companion.milliseconds
 
 /** Waveform height (dp, before the grid-label strip) per view mode. */
 private const val WAVE_HEIGHT_COMPACT = 56
@@ -60,23 +60,31 @@ fun WaveDetailsScreen(
     val totalSamples = waveformData.samples.size
 
     var zoomLevel by remember { mutableStateOf(1.25f) }
-    var progress by remember { mutableStateOf(0f) }
-    var isPlaying by remember { mutableStateOf(false) }
 
-    LaunchedEffect(isPlaying) {
-        if (isPlaying) {
-            while (isPlaying) {
-                val clip = SingleFilePlayer.getPlayingClip()
-                if (clip == null || !clip.isRunning) {
-                    progress = 0f
-                    isPlaying = false
-                    break
-                }
-                val currentProgress = clip.microsecondPosition.toFloat()
-                val duration = clip.microsecondLength.toFloat().coerceAtLeast(1f)
-                progress = currentProgress / duration
-                kotlinx.coroutines.delay(10.milliseconds)
+    // Transport is Compose state and changes rarely, so observing it here is cheap.
+    val transport = WavePlayer.transport
+
+    // The playhead position lives in a float state that ONLY the waveform's graphicsLayer block
+    // reads. Writing it every frame therefore invalidates that layer alone — this screen, its knobs
+    // and its buttons are never recomposed by playback.
+    val playhead = remember { mutableFloatStateOf(0f) }
+
+    // Selecting a different wave must not leave the previous one playing under a new waveform.
+    LaunchedEffect(filePath) {
+        WavePlayer.stopIfDifferentWave(filePath)
+    }
+
+    // Frame-paced driver: one update per displayed frame, interpolated from the shared anchor that
+    // the player re-syncs from the clip ~20x/second. withFrameNanos only paces the loop; the time
+    // base is System.nanoTime(), matching the anchor.
+    LaunchedEffect(transport, filePath) {
+        if (transport == Transport.Playing) {
+            while (true) {
+                withFrameNanos { }
+                playhead.floatValue = WavePlayer.anchor().fractionAt(System.nanoTime())
             }
+        } else {
+            playhead.floatValue = WavePlayer.anchor().fractionAt(System.nanoTime())
         }
     }
 
@@ -88,9 +96,16 @@ fun WaveDetailsScreen(
         Row(modifier = Modifier.fillMaxWidth()) {
             DisplayWaveformWithGrid(
                 waveformData = waveformData,
-                progress = progress,
+                // Passed as a lambda, not a value: the read must happen in the layer phase.
+                positionFraction = { playhead.floatValue },
                 zoomLevel = if (compact) 1f else zoomLevel,
-                height = if (compact) WAVE_HEIGHT_COMPACT else WAVE_HEIGHT_FULL
+                height = if (compact) WAVE_HEIGHT_COMPACT else WAVE_HEIGHT_FULL,
+                onSeek = { fraction ->
+                    WavePlayer.seekTo(fraction)
+                    // Move the playhead immediately so scrubbing tracks the pointer without waiting
+                    // for the next poll.
+                    playhead.floatValue = fraction
+                }
             )
         }
 
@@ -165,28 +180,47 @@ fun WaveDetailsScreen(
                         ) { Text("-") }
                     }
                 }
-                Button(
-                    onClick = {
-                        if (isPlaying) {
-                            SingleFilePlayer.stop()
-                            isPlaying = false
-                        } else {
-                            SingleFilePlayer.play(File(filePath))
-                            isPlaying = true
-                        }
-                    },
-                    colors = ButtonDefaults.buttonColors(
-                        containerColor = ColorAccentOrange,
-                        contentColor = ColorTextOnAccent
-                    ),
-                    shape = ShapeDefault,
-                    modifier = Modifier.height(Heights.button)
-                ) {
-                    Text(if (isPlaying) "Stop" else "Play")
+                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.m)) {
+                    TransportButton(
+                        label = "Play",
+                        enabled = transport != Transport.Playing,
+                        onClick = { WavePlayer.play(File(filePath)) }
+                    )
+                    TransportButton(
+                        label = "Pause",
+                        enabled = transport == Transport.Playing,
+                        onClick = { WavePlayer.pause() }
+                    )
+                    TransportButton(
+                        label = "Stop",
+                        enabled = transport != Transport.Stopped,
+                        onClick = { WavePlayer.stop() }
+                    )
                 }
             }
         }
     }
+}
+
+/**
+ * Transport control styled per the app design system; disabled state uses the surface/disabled-text
+ * pair rather than a dimmed accent so it reads as unavailable.
+ */
+@Composable
+private fun TransportButton(label: String, enabled: Boolean, onClick: () -> Unit) {
+    Button(
+        onClick = onClick,
+        enabled = enabled,
+        colors = ButtonDefaults.buttonColors(
+            containerColor = ColorAccentOrange,
+            contentColor = ColorTextOnAccent,
+            disabledContainerColor = ColorSurface,
+            disabledContentColor = ColorTextDisabled
+        ),
+        shape = ShapeDefault,
+        contentPadding = PaddingValues(horizontal = Spacing.l),
+        modifier = Modifier.height(Heights.button)
+    ) { Text(label, style = AppTypography.label) }
 }
 
 @Composable

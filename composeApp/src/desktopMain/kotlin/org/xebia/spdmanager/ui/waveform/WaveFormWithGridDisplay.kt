@@ -2,125 +2,147 @@ package org.xebia.spdmanager.ui.waveform
 
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectHorizontalDragGestures
+import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
+import androidx.compose.ui.graphics.graphicsLayer
 import androidx.compose.ui.graphics.nativeCanvas
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.dp
-import org.jetbrains.skia.Paint
 import org.jetbrains.skia.Font
+import org.jetbrains.skia.Paint
 import org.jetbrains.skia.TextLine
 import org.xebia.spdmanager.audioplayer.WaveformData
 import org.xebia.spdmanager.ui.theme.ColorTextPrimary
 import kotlin.math.roundToInt
 
+private const val LABEL_STRIP_HEIGHT = 40
+private const val GRID_COLUMNS = 10
+
+/**
+ * Waveform with time grid and a playhead.
+ *
+ * The expensive content (grid, labels, waveform outline) is drawn in a [Canvas] that does not read
+ * the playhead position at all, so it is rendered once per wave/zoom/size and never again while
+ * playing. The playhead is a separate 2dp element positioned by a `graphicsLayer` block that reads
+ * [positionFraction] — a **lambda**, not a value, so the read happens in the layer phase and
+ * advancing the playhead invalidates neither composition nor the static layer.
+ *
+ * [onSeek] receives a 0f..1f position when the user taps or drags across the waveform. A future
+ * Start/End marker layer should be stacked *above* the seek layer and consume its own gestures so
+ * marker drags take precedence over seeking.
+ */
 @Composable
 fun DisplayWaveformWithGrid(
     waveformData: WaveformData,
-    progress: Float = 0f,
+    positionFraction: () -> Float,
     zoomLevel: Float = 1f,
     height: Int = 120,
-    baseWidth: Int = 800
+    baseWidth: Int = 800,
+    onSeek: ((Float) -> Unit)? = null
 ) {
-    val samples = remember(waveformData.samples) { waveformData.samples }
-    val sampleRate = remember(waveformData.sampleRate) { waveformData.sampleRate }
+    val samples = waveformData.samples
+    val sampleRate = waveformData.sampleRate
+    val durationMs = remember(samples.size, sampleRate) {
+        (samples.size.toDouble() / sampleRate * 1000).toInt()
+    }
 
-    val durationMs = remember(waveformData) { (samples.size.toDouble() / sampleRate * 1000).toInt() }
-    val displayWidth = (baseWidth * zoomLevel).toInt()
+    val displayWidth = (baseWidth * zoomLevel).toInt().coerceAtLeast(1)
+    val totalHeight = height + LABEL_STRIP_HEIGHT
     val scrollState = rememberScrollState()
+    val density = LocalDensity.current
+    val widthPx = remember(displayWidth, density) { with(density) { displayWidth.dp.toPx() } }
+    val heightPx = remember(totalHeight, density) { with(density) { totalHeight.dp.toPx() } }
+
+    // Geometry and text are built once per (wave, zoom, size) and reused across every frame.
+    val waveformPath = remember(samples, widthPx, heightPx) {
+        buildWaveformPath(samples, widthPx, heightPx)
+    }
+    val gridLabels = remember(durationMs, widthPx) {
+        val font = Font(null, 11f)
+        List(GRID_COLUMNS) { i ->
+            val ms = ((i.toFloat() / GRID_COLUMNS) * durationMs).roundToInt()
+            TextLine.make("${ms}ms", font)
+        }
+    }
+    val labelPaint = remember { Paint().apply { color = 0xFF1A1A1A.toInt() } }
 
     Box(
         modifier = Modifier
             .horizontalScroll(scrollState)
-            .height((height + 40).dp) // extra space for labels
+            .height(totalHeight.dp)
             .width(displayWidth.dp)
-            .background(Color(0xFFEFEFEF)) // light grey background
+            .background(Color(0xFFEFEFEF))
     ) {
-        Canvas(modifier = Modifier.fillMaxSize()) {
+        val seekModifier = if (onSeek == null) Modifier else Modifier
+            .pointerInput(onSeek, widthPx) {
+                detectTapGestures { offset -> onSeek(offset.x / widthPx) }
+            }
+            .pointerInput(onSeek, widthPx) {
+                detectHorizontalDragGestures { change, _ ->
+                    onSeek(change.position.x / widthPx)
+                }
+            }
+
+        // Static layer: never reads the playhead position, so it is not redrawn while playing.
+        Canvas(modifier = Modifier.fillMaxSize().then(seekModifier)) {
             val canvasWidth = size.width
             val canvasHeight = size.height
-            val midY = canvasHeight / 2f
-            val skiaFont = Font(null, 11f)
-            val skiaPaint = Paint().apply { color = 0xFF1A1A1A.toInt() }
+            val gridSpacing = canvasWidth / GRID_COLUMNS
 
-            drawIntoCanvas { canvas ->
-                val nativeCanvas = canvas.nativeCanvas
-
-                // Vertical grid lines — 10 always visible in the viewport
-                val viewportWidth = canvasWidth / zoomLevel
-                val gridSpacingPx = viewportWidth / 10f
-                val totalLines = (canvasWidth / gridSpacingPx).roundToInt()
-
-                for (i in 0..totalLines) {
-                    val x = i * gridSpacingPx
-                    val ms = ((x / canvasWidth) * durationMs).roundToInt()
-
-                    drawLine(
-                        color = ColorTextPrimary,
-                        start = Offset(x, 0f),
-                        end = Offset(x, canvasHeight),
-                        strokeWidth = 1f
-                    )
-
-                    if (i < totalLines) {
-                        val timeLabel = "${ms}ms"
-                        val textLine = TextLine.make(timeLabel, skiaFont)
-                        nativeCanvas.drawTextLine(
-                            textLine,
-                            x + 4f,
-                            canvasHeight - 5f,
-                            skiaPaint
-                        )
-                    }
-                }
-
-                // Horizontal grid lines (amplitude)
-                val ySteps = 4
-                for (i in 0..ySteps) {
-                    val y = i * canvasHeight / ySteps
-                    drawLine(
-                        color = Color(0xFFCCCCCC),
-                        start = Offset(0f, y),
-                        end = Offset(canvasWidth, y),
-                        strokeWidth = 0.5f
-                    )
-                }
-            }
-
-            // Draw waveform
-            val stepSize = samples.size / canvasWidth
-            var lastX = 0f
-            var lastY = midY
-            for (xPixel in 0 until canvasWidth.toInt()) {
-                val sampleIndex = (xPixel * stepSize).toInt().coerceIn(0, samples.size - 1)
-                val sample = samples[sampleIndex]
-                val y = midY - sample * midY
+            for (i in 0..GRID_COLUMNS) {
+                val x = i * gridSpacing
                 drawLine(
                     color = ColorTextPrimary,
-                    start = Offset(lastX, lastY),
-                    end = Offset(xPixel.toFloat(), y),
+                    start = Offset(x, 0f),
+                    end = Offset(x, canvasHeight),
                     strokeWidth = 1f
                 )
-                lastX = xPixel.toFloat()
-                lastY = y
             }
-
-            // Playback progress line
-            if (progress in 0f..1f) {
-                val progressX = canvasWidth * progress
+            for (i in 0..4) {
+                val y = i * canvasHeight / 4
                 drawLine(
-                    color = Color.Red,
-                    start = Offset(progressX, 0f),
-                    end = Offset(progressX, canvasHeight),
-                    strokeWidth = 2f
+                    color = Color(0xFFCCCCCC),
+                    start = Offset(0f, y),
+                    end = Offset(canvasWidth, y),
+                    strokeWidth = 0.5f
                 )
             }
+
+            drawPath(path = waveformPath, color = ColorTextPrimary, style = Stroke(width = 1f))
+
+            drawIntoCanvas { canvas ->
+                val native = canvas.nativeCanvas
+                gridLabels.forEachIndexed { i, line ->
+                    native.drawTextLine(line, i * gridSpacing + 4f, canvasHeight - 5f, labelPaint)
+                }
+            }
         }
+
+        // Playhead: position is read inside the graphicsLayer block, so only this layer is
+        // invalidated when it advances — no recomposition, no redraw of the waveform.
+        Box(
+            modifier = Modifier
+                .width(2.dp)
+                .fillMaxHeight()
+                .graphicsLayer {
+                    translationX = positionFraction().coerceIn(0f, 1f) * widthPx
+                }
+                .background(Color.Red)
+        )
     }
 }

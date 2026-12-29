@@ -33,6 +33,9 @@ kotlin {
         }
         desktopTest.dependencies {
             implementation(libs.kotlin.test.junit)
+            // Compose UI test harness — used to prove that advancing the playhead does not
+            // recompose the wave details screen or its knobs.
+            implementation(compose.desktop.uiTestJUnit4)
         }
     }
 }
