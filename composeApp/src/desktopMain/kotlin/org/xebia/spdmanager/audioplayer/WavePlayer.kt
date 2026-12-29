@@ -9,7 +9,9 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import org.xebia.spdmanager.model.PlayRegion
 import java.io.File
+import javax.sound.sampled.AudioInputStream
 import javax.sound.sampled.AudioSystem
 import javax.sound.sampled.Clip
 
@@ -20,6 +22,9 @@ import javax.sound.sampled.Clip
  *
  * Threading: clip creation/opening is the expensive part and happens on [Dispatchers.IO], so
  * pressing Play never blocks the UI thread. All clip mutations are serialised on [lock].
+ *
+ * The clip holds the wave from frame 0 up to the region's end, so playback stops there
+ * sample-accurately on its own while clip positions remain positions within the whole wave.
  *
  * Observability is deliberately split:
  * - [transport] is Compose state — it changes rarely, so recomposing on it is fine and lets the UI
@@ -38,6 +43,11 @@ object WavePlayer {
     private var pollJob: Job? = null
     private var startedAtNanos: Long = 0L
 
+    /** Region and whole-wave duration of the loaded clip; fixed until playback is restarted. */
+    private var regionStartFrame: Int = 0
+    private var regionStartMicros: Long = 0L
+    private var waveDurationMicros: Long = 0L
+
     @Volatile
     private var anchorRef: PlaybackAnchor = PlaybackAnchor.IDLE
 
@@ -54,10 +64,10 @@ object WavePlayer {
     fun anchor(): PlaybackAnchor = anchorRef
 
     /**
-     * Starts [file], or resumes it if it is the paused current file. Returns immediately; the clip is
-     * opened on an IO thread.
+     * Starts [region] of [file], or resumes it if it is the paused current file — a resume keeps the
+     * region playback was started with. Returns immediately; the clip is opened on an IO thread.
      */
-    fun play(file: File) {
+    fun play(file: File, region: PlayRegion) {
         val path = file.absolutePath
         scope.launch {
             val resumed = synchronized(lock) {
@@ -65,7 +75,7 @@ object WavePlayer {
                 if (existing != null && loadedPath == path && _transport.value == Transport.Paused) {
                     existing.start()
                     startedAtNanos = System.nanoTime()
-                    publish(Transport.Playing, existing.microsecondPosition, existing.microsecondLength)
+                    publish(Transport.Playing, existing.microsecondPosition)
                     true
                 } else {
                     false
@@ -80,7 +90,10 @@ object WavePlayer {
             val opened = runCatching {
                 kotlinx.coroutines.withContext(Dispatchers.IO) {
                     AudioSystem.getAudioInputStream(file).use { stream ->
-                        AudioSystem.getClip().also { it.open(stream) }
+                        val upToEnd = region.end
+                            ?.let { AudioInputStream(stream, stream.format, it.toLong()) }
+                            ?: stream
+                        AudioSystem.getClip().also { it.open(upToEnd) }
                     }
                 }
             }.getOrNull() ?: return@launch
@@ -89,10 +102,14 @@ object WavePlayer {
                 clip = opened
                 loadedPath = path
                 _loadedFile.value = path
-                opened.framePosition = 0
+                val frameRate = opened.format.frameRate.toDouble()
+                regionStartFrame = region.firstFrame
+                regionStartMicros = (region.firstFrame * 1_000_000.0 / frameRate).toLong()
+                waveDurationMicros = (region.totalFrames * 1_000_000.0 / frameRate).toLong()
+                opened.framePosition = regionStartFrame
                 opened.start()
                 startedAtNanos = System.nanoTime()
-                publish(Transport.Playing, 0L, opened.microsecondLength)
+                publish(Transport.Playing, regionStartMicros)
             }
             startPolling()
         }
@@ -105,20 +122,20 @@ object WavePlayer {
             if (_transport.value != Transport.Playing) return
             // Transport is published BEFORE stopping the clip so the poller cannot mistake this for
             // the clip reaching its natural end.
-            publish(Transport.Paused, current.microsecondPosition, current.microsecondLength)
+            publish(Transport.Paused, current.microsecondPosition)
             current.stop()
         }
         pollJob?.cancel()
     }
 
-    /** Stops playback and rewinds to the start. */
+    /** Stops playback and rewinds to the start of the region. */
     fun stop() {
         synchronized(lock) {
             val current = clip
-            publish(Transport.Stopped, 0L, current?.microsecondLength ?: 0L)
+            publish(Transport.Stopped, regionStartMicros)
             current?.stop()
             current?.flush()
-            current?.framePosition = 0
+            current?.framePosition = regionStartFrame
         }
         pollJob?.cancel()
     }
@@ -141,13 +158,19 @@ object WavePlayer {
         pollJob?.cancel()
     }
 
-    /** Jumps to [fraction] of the wave (0f..1f), continuing to play if it was playing. */
-    fun seekTo(fraction: Float) {
+    /**
+     * Jumps to [fraction] of the whole wave (0f..1f), kept inside the region being played, and
+     * continues to play if it was playing. Returns the resulting position, or null when stopped.
+     */
+    fun seekTo(fraction: Float): Float? {
         synchronized(lock) {
-            val current = clip ?: return
-            val frames = current.frameLength
-            if (frames <= 0) return
-            val target = (fraction.coerceIn(0f, 1f) * frames).toInt().coerceIn(0, frames - 1)
+            val current = clip ?: return null
+            if (_transport.value == Transport.Stopped || waveDurationMicros <= 0L) return null
+            val lastFrame = current.frameLength - 1
+            if (lastFrame < regionStartFrame) return null
+            val waveFrames = waveDurationMicros / 1_000_000.0 * current.format.frameRate
+            val target = (fraction.coerceIn(0f, 1f) * waveFrames).toInt()
+                .coerceIn(regionStartFrame, lastFrame)
             val wasPlaying = _transport.value == Transport.Playing
             // Stop before repositioning and flush the line, otherwise already-buffered audio keeps
             // playing from the old position and the sound lags the playhead.
@@ -158,17 +181,19 @@ object WavePlayer {
                 current.start()
                 startedAtNanos = System.nanoTime()
             }
-            publish(_transport.value, current.microsecondPosition, current.microsecondLength)
+            publish(_transport.value, current.microsecondPosition)
+            return (target / waveFrames).toFloat()
         }
     }
 
     /** Must be called while holding [lock]. */
-    private fun publish(transport: Transport, positionMicros: Long, durationMicros: Long) {
+    private fun publish(transport: Transport, positionMicros: Long) {
         anchorRef = PlaybackAnchor(
             transport = transport,
             anchorMicros = positionMicros,
             anchorNanos = System.nanoTime(),
-            durationMicros = durationMicros
+            durationMicros = waveDurationMicros,
+            endMicros = clip?.microsecondLength ?: waveDurationMicros
         )
         _transport.value = transport
     }
@@ -185,7 +210,10 @@ object WavePlayer {
         clip = null
         loadedPath = null
         _loadedFile.value = null
-        publish(Transport.Stopped, 0L, 0L)
+        regionStartFrame = 0
+        regionStartMicros = 0L
+        waveDurationMicros = 0L
+        publish(Transport.Stopped, 0L)
     }
 
     /**
@@ -204,13 +232,13 @@ object WavePlayer {
                     // its end; pause/stop publish their transport first and never reach here.
                     val settled = System.nanoTime() - startedAtNanos > START_GRACE_NANOS
                     if (!current.isRunning && settled) {
-                        publish(Transport.Stopped, 0L, current.microsecondLength)
+                        publish(Transport.Stopped, regionStartMicros)
                         current.stop()
                         current.flush()
-                        current.framePosition = 0
+                        current.framePosition = regionStartFrame
                         true
                     } else {
-                        publish(Transport.Playing, current.microsecondPosition, current.microsecondLength)
+                        publish(Transport.Playing, current.microsecondPosition)
                         false
                     }
                 }

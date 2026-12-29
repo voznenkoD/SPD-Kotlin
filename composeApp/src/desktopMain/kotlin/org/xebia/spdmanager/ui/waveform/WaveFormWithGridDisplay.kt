@@ -16,6 +16,8 @@ import androidx.compose.runtime.remember
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.drawscope.DrawScope
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
 import androidx.compose.ui.graphics.graphicsLayer
@@ -27,6 +29,7 @@ import org.jetbrains.skia.Font
 import org.jetbrains.skia.Paint
 import org.jetbrains.skia.TextLine
 import org.xebia.spdmanager.audioplayer.WaveformData
+import org.xebia.spdmanager.ui.theme.ColorMarkerBlue
 import org.xebia.spdmanager.ui.theme.ColorTextPrimary
 import kotlin.math.roundToInt
 
@@ -42,9 +45,10 @@ private const val GRID_COLUMNS = 10
  * [positionFraction] — a **lambda**, not a value, so the read happens in the layer phase and
  * advancing the playhead invalidates neither composition nor the static layer.
  *
- * [onSeek] receives a 0f..1f position when the user taps or drags across the waveform. A future
- * Start/End marker layer should be stacked *above* the seek layer and consume its own gestures so
- * marker drags take precedence over seeking.
+ * [onSeek] receives a 0f..1f position when the user taps or drags across the waveform.
+ *
+ * [startFraction] and [endFraction] place the blue Start/End markers; null draws none. With
+ * [onMarkerDrag] they can be dragged (see [waveMarkerDrag]); a press on a marker never seeks.
  */
 @Composable
 fun DisplayWaveformWithGrid(
@@ -53,6 +57,9 @@ fun DisplayWaveformWithGrid(
     zoomLevel: Float = 1f,
     height: Int = 120,
     baseWidth: Int = 800,
+    startFraction: Float? = null,
+    endFraction: Float? = null,
+    onMarkerDrag: ((WaveMarker, Float) -> Unit)? = null,
     onSeek: ((Float) -> Unit)? = null
 ) {
     val samples = waveformData.samples
@@ -98,8 +105,11 @@ fun DisplayWaveformWithGrid(
                 }
             }
 
+        val markerModifier = if (onMarkerDrag == null) Modifier
+        else Modifier.waveMarkerDrag(startFraction, endFraction, widthPx, onMarkerDrag)
+
         // Static layer: never reads the playhead position, so it is not redrawn while playing.
-        Canvas(modifier = Modifier.fillMaxSize().then(seekModifier)) {
+        Canvas(modifier = Modifier.fillMaxSize().then(seekModifier).then(markerModifier)) {
             val canvasWidth = size.width
             val canvasHeight = size.height
             val gridSpacing = canvasWidth / GRID_COLUMNS
@@ -133,6 +143,12 @@ fun DisplayWaveformWithGrid(
             }
         }
 
+        // Markers get their own layer so turning a Start/End knob does not redraw the waveform.
+        Canvas(modifier = Modifier.fillMaxSize().graphicsLayer()) {
+            startFraction?.let { drawMarker(it, pointsRight = true) }
+            endFraction?.let { drawMarker(it, pointsRight = false) }
+        }
+
         // Playhead: position is read inside the graphicsLayer block, so only this layer is
         // invalidated when it advances — no recomposition, no redraw of the waveform.
         Box(
@@ -145,4 +161,22 @@ fun DisplayWaveformWithGrid(
                 .background(Color.Red)
         )
     }
+}
+
+/** Full-height line with a caret at the top pointing into the region, so Start and End differ. */
+private fun DrawScope.drawMarker(fraction: Float, pointsRight: Boolean) {
+    val stroke = 3.dp.toPx()
+    val caret = 8.dp.toPx()
+    // Inset by half the stroke so a marker on the very edge of the wave is not clipped.
+    val x = (fraction * size.width).coerceIn(stroke / 2, size.width - stroke / 2)
+    drawLine(ColorMarkerBlue, Offset(x, 0f), Offset(x, size.height), strokeWidth = stroke)
+    drawPath(
+        path = Path().apply {
+            moveTo(x, 0f)
+            lineTo(if (pointsRight) x + caret else x - caret, caret / 2)
+            lineTo(x, caret)
+            close()
+        },
+        color = ColorMarkerBlue
+    )
 }

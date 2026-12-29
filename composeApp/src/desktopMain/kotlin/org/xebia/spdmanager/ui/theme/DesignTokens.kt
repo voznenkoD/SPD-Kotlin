@@ -22,6 +22,7 @@ val ColorDivider = Color(0xFFCCCCCC)
 
 val ColorAccentOrange = Color(0xFFC45C00)
 val ColorAccentYellow = Color(0xFFC49A00)
+val ColorMarkerBlue = Color(0xFF1565C0)
 
 val ColorTextPrimary = Color(0xFF1A1A1A)
 val ColorTextSecondary = Color(0xFF5A5A5A)

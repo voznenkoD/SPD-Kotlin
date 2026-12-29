@@ -71,4 +71,11 @@ class PlaybackAnchorTest {
             previous = value
         }
     }
+
+    @Test
+    fun `playing does not extrapolate past the region end`() {
+        val anchor = PlaybackAnchor(Transport.Playing, 200_000L, 0L, oneSecond, endMicros = 600_000L)
+        assertEquals(0.5f, anchor.fractionAt(300_000_000L), 0.001f)
+        assertEquals(0.6f, anchor.fractionAt(900_000_000L), 0.001f)
+    }
 }

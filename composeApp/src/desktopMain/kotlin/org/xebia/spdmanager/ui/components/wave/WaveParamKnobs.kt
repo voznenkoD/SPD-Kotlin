@@ -6,6 +6,9 @@ import androidx.compose.runtime.Composable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import org.xebia.spdmanager.model.Wave
+import org.xebia.spdmanager.model.maxStart
+import org.xebia.spdmanager.model.withEnd
+import org.xebia.spdmanager.model.withStart
 import org.xebia.spdmanager.ui.components.common.KnobControl
 import org.xebia.spdmanager.ui.theme.Spacing
 import java.util.Locale
@@ -17,7 +20,8 @@ import kotlin.math.roundToInt
  * here — saving happens through the central explicit save).
  *
  * Tempo is stored as raw = BPM × 10, so the knob operates in BPM (20.0–250.0) and converts back.
- * Start/End are sample indices kept ordered (0 ≤ start ≤ end ≤ totalSamples).
+ * Start/End are sample indices kept ordered (start < end ≤ totalSamples); 0 means "not set", i.e. the
+ * file's own start or end.
  */
 @Composable
 fun WaveParamKnobs(
@@ -26,11 +30,10 @@ fun WaveParamKnobs(
     onWaveChange: (Wave) -> Unit,
     modifier: Modifier = Modifier
 ) {
-    // Upper bounds kept >= the lower bound so KnobControl ranges and the coerceIn() calls below can
-    // never form an empty range (min > max), which would otherwise throw on edit when stored sample
-    // indices exceed the decoded WAV length (e.g. a missing/short file → totalSamples = 0).
-    val startMax = maxOf(0, wave.end)
-    val endMax = maxOf(wave.start, totalSamples)
+    // Neither range depends on the value its own knob edits: KnobControl restarts its drag gesture
+    // whenever the range changes. Both stay non-empty for a missing/short file (totalSamples = 0).
+    val startMax = wave.maxStart(totalSamples).toFloat()
+    val endMax = totalSamples.coerceAtLeast(0).toFloat()
     val tempoBpm = (wave.tempo / 10f).coerceIn(20f, 250f)
 
     Row(
@@ -64,16 +67,16 @@ fun WaveParamKnobs(
         )
         KnobControl(
             label = "Start",
-            value = wave.start.toFloat().coerceIn(0f, startMax.toFloat()),
-            onValueChange = { onWaveChange(wave.copy(start = it.roundToInt().coerceIn(0, startMax))) },
-            valueRange = 0f..startMax.toFloat(),
+            value = wave.start.toFloat().coerceIn(0f, startMax),
+            onValueChange = { onWaveChange(wave.withStart(it.roundToInt(), totalSamples)) },
+            valueRange = 0f..startMax,
             valueDisplay = wave.start.toString()
         )
         KnobControl(
             label = "End",
-            value = wave.end.toFloat().coerceIn(wave.start.toFloat(), endMax.toFloat()),
-            onValueChange = { onWaveChange(wave.copy(end = it.roundToInt().coerceIn(wave.start, endMax))) },
-            valueRange = wave.start.toFloat()..endMax.toFloat(),
+            value = wave.end.toFloat().coerceIn(0f, endMax),
+            onValueChange = { onWaveChange(wave.withEnd(it.roundToInt(), totalSamples)) },
+            valueRange = 0f..endMax,
             valueDisplay = wave.end.toString()
         )
     }

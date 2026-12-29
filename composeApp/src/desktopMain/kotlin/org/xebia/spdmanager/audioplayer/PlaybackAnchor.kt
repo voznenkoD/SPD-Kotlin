@@ -19,13 +19,16 @@ data class PlaybackAnchor(
     val transport: Transport,
     val anchorMicros: Long,
     val anchorNanos: Long,
-    val durationMicros: Long
+    val durationMicros: Long,
+    /** Where playback stops; extrapolation never runs past it. */
+    val endMicros: Long = durationMicros
 ) {
     /** Playhead position in 0f..1f at [nowNanos]; frozen unless [transport] is [Transport.Playing]. */
     fun fractionAt(nowNanos: Long): Float {
         if (durationMicros <= 0L) return 0f
         val micros = when (transport) {
-            Transport.Playing -> anchorMicros + (nowNanos - anchorNanos) / 1_000L
+            Transport.Playing ->
+                (anchorMicros + (nowNanos - anchorNanos) / 1_000L).coerceAtMost(endMicros)
             Transport.Paused, Transport.Stopped -> anchorMicros
         }
         return (micros.toDouble() / durationMicros).toFloat().coerceIn(0f, 1f)

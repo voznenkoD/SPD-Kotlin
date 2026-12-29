@@ -17,9 +17,14 @@ import org.xebia.spdmanager.audioplayer.WavePlayer
 import org.xebia.spdmanager.audioplayer.readWavFile
 import org.xebia.spdmanager.model.Device
 import org.xebia.spdmanager.model.Wave
+import org.xebia.spdmanager.model.playRegion
+import org.xebia.spdmanager.model.withEnd
+import org.xebia.spdmanager.model.withStart
 import org.xebia.spdmanager.ui.components.wave.WaveParamKnobs
 import org.xebia.spdmanager.ui.waveform.DisplayWaveformWithGrid
+import org.xebia.spdmanager.ui.waveform.WaveMarker
 import java.io.File
+import kotlin.math.roundToInt
 
 /** Waveform height (dp, before the grid-label strip) per view mode. */
 private const val WAVE_HEIGHT_COMPACT = 56
@@ -58,6 +63,7 @@ fun WaveDetailsScreen(
     }
 
     val totalSamples = waveformData.samples.size
+    val region = wave.playRegion(totalSamples)
 
     var zoomLevel by remember { mutableStateOf(1.25f) }
 
@@ -83,9 +89,15 @@ fun WaveDetailsScreen(
                 withFrameNanos { }
                 playhead.floatValue = WavePlayer.anchor().fractionAt(System.nanoTime())
             }
-        } else {
+        } else if (transport == Transport.Paused) {
             playhead.floatValue = WavePlayer.anchor().fractionAt(System.nanoTime())
         }
+    }
+
+    // While stopped the playhead rests where the next Play will begin, following Start edits.
+    // Playing/paused audio keeps the region it was started with.
+    LaunchedEffect(transport, filePath, region) {
+        if (transport == Transport.Stopped) playhead.floatValue = region.startFraction ?: 0f
     }
 
     val outerPadding = if (compact) Spacing.l else Spacing.xl
@@ -100,11 +112,23 @@ fun WaveDetailsScreen(
                 positionFraction = { playhead.floatValue },
                 zoomLevel = if (compact) 1f else zoomLevel,
                 height = if (compact) WAVE_HEIGHT_COMPACT else WAVE_HEIGHT_FULL,
+                startFraction = region.startFraction,
+                endFraction = region.endFraction,
+                onMarkerDrag = { marker, fraction ->
+                    val frame = (fraction * totalSamples).roundToInt()
+                    onWaveChange(
+                        when (marker) {
+                            WaveMarker.Start -> wave.withStart(frame, totalSamples)
+                            // At least 1: 0 would unset End and make it jump to the end of the wave.
+                            WaveMarker.End -> wave.withEnd(frame.coerceAtLeast(1), totalSamples)
+                        }
+                    )
+                },
                 onSeek = { fraction ->
-                    WavePlayer.seekTo(fraction)
                     // Move the playhead immediately so scrubbing tracks the pointer without waiting
-                    // for the next poll.
-                    playhead.floatValue = fraction
+                    // for the next poll. The player clamps to the region it is playing, which may
+                    // differ from the edited one.
+                    playhead.floatValue = WavePlayer.seekTo(fraction) ?: region.clampFraction(fraction)
                 }
             )
         }
@@ -184,7 +208,7 @@ fun WaveDetailsScreen(
                     TransportButton(
                         label = "Play",
                         enabled = transport != Transport.Playing,
-                        onClick = { WavePlayer.play(File(filePath)) }
+                        onClick = { WavePlayer.play(File(filePath), region) }
                     )
                     TransportButton(
                         label = "Pause",
