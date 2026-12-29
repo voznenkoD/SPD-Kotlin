@@ -11,6 +11,7 @@ kotlin {
     
     sourceSets {
         val desktopMain by getting
+        val desktopTest by getting
         
         commonMain.dependencies {
             implementation(compose.runtime)
@@ -29,6 +30,9 @@ kotlin {
             implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-xml:2.18.2")
             implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.18.2")
             runtimeOnly("org.jetbrains.skiko:skiko-awt-runtime-macos-arm64:0.9.3")
+        }
+        desktopTest.dependencies {
+            implementation(libs.kotlin.test.junit)
         }
     }
 }

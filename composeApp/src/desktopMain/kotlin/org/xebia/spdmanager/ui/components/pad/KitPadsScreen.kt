@@ -27,6 +27,7 @@ import androidx.compose.ui.layout.onGloballyPositioned
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
+import org.xebia.spdmanager.audio.AudioImport
 import org.xebia.spdmanager.ui.theme.*
 import org.xebia.spdmanager.model.kit.Kit
 import org.xebia.spdmanager.model.kit.pad.Pad
@@ -298,20 +299,22 @@ fun PadItem(
 
 // Gate on the FLAVOR only — during a drag the transferable's *data* is generally not readable on
 // desktop (only at drop), so we must NOT call getTransferData here or shouldStartDragAndDrop would
-// return false and onDrop would never fire. The actual .wav check happens at drop time.
+// return false and onDrop would never fire. The actual audio-format check happens at drop time.
 @OptIn(ExperimentalComposeUiApi::class)
 private fun eventHasFileList(event: DragAndDropEvent): Boolean =
     runCatching { event.awtTransferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor) }.getOrDefault(false)
 
-// Extracts the first .wav among dropped files, guarded against any transferable access throwing
-// (getTransferData may raise if the OS revokes/locks the file between accept and read).
+// Extracts the first importable audio file among dropped files, guarded against any transferable
+// access throwing (getTransferData may raise if the OS revokes/locks the file between accept and
+// read). Which extensions qualify comes from the decoder registry, so new formats are picked up
+// here automatically.
 @OptIn(ExperimentalComposeUiApi::class)
 private fun firstWavFromEvent(event: DragAndDropEvent): File? = runCatching {
     val transferable = event.awtTransferable
     if (!transferable.isDataFlavorSupported(DataFlavor.javaFileListFlavor)) return@runCatching null
     @Suppress("UNCHECKED_CAST")
     val files = (transferable.getTransferData(DataFlavor.javaFileListFlavor) as? List<File>).orEmpty()
-    files.firstOrNull { it.name.lowercase().endsWith(".wav") }
+    files.firstOrNull { AudioImport.isSupported(it) }
 }.getOrNull()
 
 private fun padWaveDropTarget(

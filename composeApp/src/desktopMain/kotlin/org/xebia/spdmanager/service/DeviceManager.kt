@@ -7,6 +7,9 @@ import org.xebia.spdmanager.data.Coordinate
 import org.xebia.spdmanager.data.decodeName
 import org.xebia.spdmanager.data.model.raw.kit.KitPrm
 import org.xebia.spdmanager.data.model.raw.system.*
+import org.xebia.spdmanager.audio.AudioImport
+import org.xebia.spdmanager.audio.AudioPrepareResult
+import org.xebia.spdmanager.audio.AudioValidationResult
 import org.xebia.spdmanager.data.model.raw.wave.WvPrm
 import org.xebia.spdmanager.model.*
 import org.xebia.spdmanager.model.kit.Kit
@@ -321,7 +324,8 @@ class DeviceManager {
     }
 
     sealed class ImportResult {
-        data class Success(val wave: Wave) : ImportResult()
+        /** [conversionNote] describes any format conversion applied on import; null if none. */
+        data class Success(val wave: Wave, val conversionNote: String? = null) : ImportResult()
         data class Error(val message: String) : ImportResult()
     }
 
@@ -329,9 +333,9 @@ class DeviceManager {
         val currentDevice = device ?: return ImportResult.Error("No device loaded")
         if (currentDevice.rootPath.isBlank()) return ImportResult.Error("No device loaded")
 
-        when (val v = WavValidator.validate(sourceFile)) {
-            is WavValidationResult.Invalid -> return ImportResult.Error(v.message)
-            WavValidationResult.Valid -> Unit
+        when (val v = AudioImport.validate(sourceFile)) {
+            is AudioValidationResult.Invalid -> return ImportResult.Error(v.message)
+            AudioValidationResult.Valid -> Unit
         }
 
         // Trim to the device's 12-char limit FIRST, then run the duplicate check against the trimmed
@@ -369,7 +373,12 @@ class DeviceManager {
             if (dataFile.exists()) {
                 return ImportResult.Error("A file named '$sanitizedFilename' already exists in WAVE/DATA/$folderStr.")
             }
-            sourceFile.copyTo(dataFile, overwrite = false)
+            // Any rate/depth/container the decoders understand is accepted and normalized to the
+            // device's 44.1 kHz 16-bit WAV here, so WAVE/DATA only ever holds playable files.
+            val conversionNote = when (val prepared = AudioImport.prepare(sourceFile, dataFile)) {
+                is AudioPrepareResult.Error -> return ImportResult.Error(prepared.message)
+                is AudioPrepareResult.Success -> prepared.conversionNote
+            }
 
             val prmFolder = File("${currentDevice.rootPath}/WAVE/PRM/$folderStr")
             prmFolder.mkdirs()
@@ -390,7 +399,7 @@ class DeviceManager {
 
             writeWaveListIndexFiles(currentDevice.rootPath, updatedWaveLists)
 
-            ImportResult.Success(newWave)
+            ImportResult.Success(newWave, conversionNote)
         } catch (e: Exception) {
             ImportResult.Error("Failed to write wave files: ${e.message}")
         }

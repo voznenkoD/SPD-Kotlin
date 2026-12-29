@@ -40,6 +40,7 @@ fun MainScreen() {
     val selectedPadNumber by mainViewModel.selectedPadNumber.collectAsState()
     val isMainSelected by mainViewModel.isMainSelected.collectAsState()
     val importError by mainViewModel.importError.collectAsState()
+    val importNotice by mainViewModel.importNotice.collectAsState()
     val deleteConfirm by mainViewModel.deleteConfirm.collectAsState()
     val deleteBlocked by mainViewModel.deleteBlocked.collectAsState()
     val deleteError by mainViewModel.deleteError.collectAsState()
@@ -82,11 +83,27 @@ fun MainScreen() {
         )
     }
 
+    // Full view: tall waveform with zoom controls, shown in the pop-out window.
     val bottomContent: @Composable () -> Unit = {
         WaveDetailsScreen(
             wave = selectedWave,
             device = device,
             onWaveChange = { updated -> mainViewModel.updateSelectedWave { updated } }
+        )
+    }
+
+    // Compact view: short waveform, no zoom controls — "Details" opens the full view instead.
+    val bottomContentCompact: @Composable () -> Unit = {
+        WaveDetailsScreen(
+            wave = selectedWave,
+            device = device,
+            onWaveChange = { updated -> mainViewModel.updateSelectedWave { updated } },
+            compact = true,
+            // Opens the full view in the pop-out window without undocking, so the compact strip
+            // stays in place and the View ▸ Bottom Panel attach/detach toggle is unaffected.
+            onShowDetails = {
+                PanelLayoutState.entry(ScreenId.Main, PanelRegion.Bottom).windowOpen = true
+            }
         )
     }
 
@@ -115,6 +132,8 @@ fun MainScreen() {
             onImportWave = mainViewModel::importWave,
             importError = importError,
             onClearImportError = mainViewModel::clearImportError,
+            importNotice = importNotice,
+            onClearImportNotice = mainViewModel::clearImportNotice,
             onRequestDeleteWave = mainViewModel::requestDeleteWave,
             onConfirmDeleteWave = mainViewModel::confirmDeleteWave,
             deleteConfirm = deleteConfirm,
@@ -178,7 +197,7 @@ fun MainScreen() {
             )
 
             if (bottomEntry.docked) {
-                bottomContent()
+                bottomContentCompact()
             }
         }
 

@@ -25,6 +25,7 @@ import org.xebia.spdmanager.model.kit.Kit
 import org.xebia.spdmanager.ui.theme.*
 import org.xebia.spdmanager.ui.theme.Typography
 import org.xebia.spdmanager.model.list.Category
+import org.xebia.spdmanager.audio.AudioImport
 import org.xebia.spdmanager.model.list.ListedWave
 import org.xebia.spdmanager.model.list.WaveListsHolder
 import org.xebia.spdmanager.viewmodel.MainViewModel
@@ -55,6 +56,8 @@ fun ListsScreen(
     onImportWave: (sourceFile: File, categoryName: String) -> Unit = { _, _ -> },
     importError: String? = null,
     onClearImportError: () -> Unit = {},
+    importNotice: String? = null,
+    onClearImportNotice: () -> Unit = {},
     onRequestDeleteWave: (Int) -> Unit = {},
     onConfirmDeleteWave: () -> Unit = {},
     deleteConfirm: MainViewModel.DeleteConfirmInfo? = null,
@@ -265,6 +268,10 @@ fun ListsScreen(
         SimpleInfoDialog("Import failed", importError, onClearImportError)
     }
 
+    if (importNotice != null) {
+        SimpleInfoDialog("Wave converted on import", importNotice, onClearImportNotice)
+    }
+
     deleteConfirm?.let { info ->
         DeleteWaveConfirmDialog(
             info = info,
@@ -384,9 +391,12 @@ fun KitLimitReachedDialog(onDismiss: () -> Unit) {
 }
 
 private fun pickWavFile(): File? {
-    val dialog = FileDialog(null as Frame?, "Select .wav file", FileDialog.LOAD).apply {
-        setFilenameFilter { _, name -> name.lowercase().endsWith(".wav") }
-        file = "*.wav"
+    val extensions = AudioImport.supportedExtensions()
+    val dialog = FileDialog(null as Frame?, "Select audio file", FileDialog.LOAD).apply {
+        // Windows' AWT FileDialog ignores the filename filter and uses the `file` mask instead,
+        // while macOS does the opposite — so both are set from the same decoder-backed list.
+        setFilenameFilter { _, name -> extensions.any { name.lowercase().endsWith(".$it") } }
+        file = extensions.joinToString(";") { "*.$it" }
         isVisible = true
     }
     val dir = dialog.directory ?: return null

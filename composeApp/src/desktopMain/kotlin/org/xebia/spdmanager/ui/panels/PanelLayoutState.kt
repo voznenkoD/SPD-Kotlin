@@ -14,8 +14,10 @@ enum class PanelRegion { Left, Right, Bottom }
  * Per (screen, region) panel state.
  * - [docked]: true → rendered in the main layout; false → removed from the layout
  *   and offered as an icon in the [PanelIconStrip].
- * - [windowOpen]: only meaningful while undocked — true → the region is shown in a
- *   pop-out window. Closing the window sets this false but leaves the region undocked.
+ * - [windowOpen]: true → the region is also shown in a pop-out window. Independent of
+ *   [docked]: an undocked region opens its window from the [PanelIconStrip], while a docked
+ *   region may open it for a fuller view (the wave "Details" button). Closing the window
+ *   clears this flag only.
  */
 class PanelEntry {
     var docked by mutableStateOf(true)

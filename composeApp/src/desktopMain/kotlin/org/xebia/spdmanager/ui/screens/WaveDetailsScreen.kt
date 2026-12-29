@@ -21,8 +21,24 @@ import org.xebia.spdmanager.ui.waveform.DisplayWaveformWithGrid
 import java.io.File
 import kotlin.time.Duration.Companion.milliseconds
 
+/** Waveform height (dp, before the grid-label strip) per view mode. */
+private const val WAVE_HEIGHT_COMPACT = 56
+private const val WAVE_HEIGHT_FULL = 140
+
+/**
+ * Wave details view, rendered in two modes:
+ * - [compact] = true (docked bottom panel on the main screen): short waveform at fixed zoom,
+ *   no zoom controls, and a "Details" button that opens the full view via [onShowDetails].
+ * - [compact] = false (pop-out window): tall waveform with +/- zoom controls.
+ */
 @Composable
-fun WaveDetailsScreen(wave: Wave?, device: Device?, onWaveChange: (Wave) -> Unit = {}) {
+fun WaveDetailsScreen(
+    wave: Wave?,
+    device: Device?,
+    onWaveChange: (Wave) -> Unit = {},
+    compact: Boolean = false,
+    onShowDetails: () -> Unit = {}
+) {
     val path by remember { mutableStateOf(device?.rootPath) }
     // Key only on the audio file (wave.path), not the whole Wave: editing tempo/beat/measure/start/end
     // produces a new Wave copy but the same underlying file, so the WAV must NOT be re-decoded per edit.
@@ -64,17 +80,21 @@ fun WaveDetailsScreen(wave: Wave?, device: Device?, onWaveChange: (Wave) -> Unit
         }
     }
 
-    Column(modifier = Modifier.fillMaxWidth().padding(Spacing.xl)) {
-        // Waveform with playhead
+    val outerPadding = if (compact) Spacing.l else Spacing.xl
+    val sectionGap = if (compact) Spacing.m else Spacing.l
+
+    Column(modifier = Modifier.fillMaxWidth().padding(outerPadding)) {
+        // Waveform with playhead — zoom is fixed in compact mode (resizing lives in the pop-out).
         Row(modifier = Modifier.fillMaxWidth()) {
             DisplayWaveformWithGrid(
                 waveformData = waveformData,
                 progress = progress,
-                zoomLevel = zoomLevel
+                zoomLevel = if (compact) 1f else zoomLevel,
+                height = if (compact) WAVE_HEIGHT_COMPACT else WAVE_HEIGHT_FULL
             )
         }
 
-        Spacer(Modifier.height(Spacing.l))
+        Spacer(Modifier.height(sectionGap))
 
         // Read-only identity below the waveform — compact, left-aligned
         Row(
@@ -87,7 +107,7 @@ fun WaveDetailsScreen(wave: Wave?, device: Device?, onWaveChange: (Wave) -> Unit
             ReadOnlyParam("Path", wave.path, modifier = Modifier.weight(1f, fill = false))
         }
 
-        Spacer(Modifier.height(Spacing.l))
+        Spacer(Modifier.height(sectionGap))
 
         // Lower area split into left (editable knobs) and right (playback controls) zones,
         // separated by a vertical grey divider line.
@@ -113,23 +133,37 @@ fun WaveDetailsScreen(wave: Wave?, device: Device?, onWaveChange: (Wave) -> Unit
                 modifier = Modifier.padding(start = Spacing.xl),
                 verticalArrangement = Arrangement.spacedBy(Spacing.m)
             ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(Spacing.m)) {
+                if (compact) {
                     Button(
-                        onClick = { zoomLevel *= 1.25f },
+                        onClick = onShowDetails,
                         colors = ButtonDefaults.buttonColors(
                             containerColor = ColorAccentOrange,
                             contentColor = ColorTextOnAccent
                         ),
-                        shape = ShapeDefault
-                    ) { Text("+") }
-                    Button(
-                        onClick = { zoomLevel /= 1.25f },
-                        colors = ButtonDefaults.buttonColors(
-                            containerColor = ColorAccentOrange,
-                            contentColor = ColorTextOnAccent
-                        ),
-                        shape = ShapeDefault
-                    ) { Text("-") }
+                        shape = ShapeDefault,
+                        modifier = Modifier.height(Heights.button)
+                    ) { Text("Details") }
+                } else {
+                    Row(horizontalArrangement = Arrangement.spacedBy(Spacing.m)) {
+                        Button(
+                            onClick = { zoomLevel *= 1.25f },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ColorAccentOrange,
+                                contentColor = ColorTextOnAccent
+                            ),
+                            shape = ShapeDefault,
+                            modifier = Modifier.height(Heights.button)
+                        ) { Text("+") }
+                        Button(
+                            onClick = { zoomLevel /= 1.25f },
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = ColorAccentOrange,
+                                contentColor = ColorTextOnAccent
+                            ),
+                            shape = ShapeDefault,
+                            modifier = Modifier.height(Heights.button)
+                        ) { Text("-") }
+                    }
                 }
                 Button(
                     onClick = {
@@ -145,7 +179,8 @@ fun WaveDetailsScreen(wave: Wave?, device: Device?, onWaveChange: (Wave) -> Unit
                         containerColor = ColorAccentOrange,
                         contentColor = ColorTextOnAccent
                     ),
-                    shape = ShapeDefault
+                    shape = ShapeDefault,
+                    modifier = Modifier.height(Heights.button)
                 ) {
                     Text(if (isPlaying) "Stop" else "Play")
                 }

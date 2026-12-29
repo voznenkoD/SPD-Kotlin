@@ -42,6 +42,7 @@ MVVM pattern with clear layer separation:
 - **Components** (`ui/components/`): Reusable UI pieces organized by domain (pad, kit, fx, setup, system, masterfx, common)
 - **Models** (`model/`): Domain data classes — `Device`, `Kit`, `Pad`, `Wave`, `KitChain`, plus sub-packages for pad modes, MIDI, FX, setup, and system config
 - **Services** (`service/`): `DeviceManager` (device I/O), `XmlParser` (XML parsing), `FolderChooser` (file dialogs)
+- **Audio** (`audio/`): import pipeline — `AudioDecoders` registry resolves an `AudioDecoder` by extension, `AudioConverter`/`Resampler` normalize to the device's 44.1 kHz 16-bit spec, `DeviceAudioWriter` writes the WAV. Entry point is `AudioImport.validate`/`prepare`; add a format by registering a decoder (see `AudioDecoder` KDoc)
 - **Data** (`data/`): Parsers and converters (`NameConverter`, `Coordinate`)
 
 All source lives under `composeApp/src/desktopMain/kotlin/org/xebia/spdmanager/`.

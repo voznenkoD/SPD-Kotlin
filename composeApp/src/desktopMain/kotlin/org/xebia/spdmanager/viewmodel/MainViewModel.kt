@@ -50,6 +50,10 @@ class MainViewModel(
     private val _importError = MutableStateFlow<String?>(null)
     val importError: StateFlow<String?> = _importError.asStateFlow()
 
+    /** Non-null after an import that had to convert the source format; shown once, then cleared. */
+    private val _importNotice = MutableStateFlow<String?>(null)
+    val importNotice: StateFlow<String?> = _importNotice.asStateFlow()
+
     private val _listsSelectedTab = MutableStateFlow(0)
     val listsSelectedTab: StateFlow<Int> = _listsSelectedTab.asStateFlow()
 
@@ -159,13 +163,19 @@ class MainViewModel(
 
     fun importWave(sourceFile: File, categoryName: String) {
         when (val result = deviceManager.importWave(sourceFile, categoryName)) {
-            is DeviceManager.ImportResult.Success -> Unit
+            // A note means the source was not already 44.1 kHz/16-bit WAV; tell the user what the
+            // import changed rather than altering their audio silently.
+            is DeviceManager.ImportResult.Success -> _importNotice.value = result.conversionNote
             is DeviceManager.ImportResult.Error -> _importError.value = result.message
         }
     }
 
     fun clearImportError() {
         _importError.value = null
+    }
+
+    fun clearImportNotice() {
+        _importNotice.value = null
     }
 
     fun requestDeleteWave(waveNumber: Int) {
@@ -373,8 +383,10 @@ class MainViewModel(
     fun dropExternalWaveFileOnPad(padNumber: PadNumber, isMain: Boolean, file: File) {
         val kitIndex = _selectedKitIndex.value ?: return
         when (val result = deviceManager.importWave(file, "Default")) {
-            is DeviceManager.ImportResult.Success ->
+            is DeviceManager.ImportResult.Success -> {
                 assignWaveToPad(kitIndex, padNumber, isMain, result.wave.number)
+                _importNotice.value = result.conversionNote
+            }
             is DeviceManager.ImportResult.Error ->
                 _importError.value = result.message
         }
