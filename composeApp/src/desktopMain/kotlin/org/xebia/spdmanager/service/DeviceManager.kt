@@ -22,6 +22,9 @@ import org.xebia.spdmanager.model.setup.fromRaw
 import org.xebia.spdmanager.model.setup.toRaw
 import org.xebia.spdmanager.model.system.SystemConfig
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 import kotlinx.coroutines.withContext
 import java.io.File
 
@@ -329,11 +332,31 @@ class DeviceManager {
         data class Error(val message: String) : ImportResult()
     }
 
-    fun importWave(sourceFile: File, categoryName: String): ImportResult {
+    private val _isImporting = MutableStateFlow(false)
+
+    /** True while an import runs. Kept here, not per screen, so there is only ever one import. */
+    val isImporting: StateFlow<Boolean> = _isImporting.asStateFlow()
+
+    /**
+     * Imports [sourceFile] as a new wave. Conversion runs on an IO thread; everything touching
+     * [device] stays on the caller's (UI) thread, and edits made meanwhile are kept.
+     */
+    suspend fun importWave(sourceFile: File, categoryName: String): ImportResult {
+        if (!_isImporting.compareAndSet(expect = false, update = true)) {
+            return ImportResult.Error("Another import is still running. Try again when it has finished.")
+        }
+        return try {
+            importWaveExclusively(sourceFile, categoryName)
+        } finally {
+            _isImporting.value = false
+        }
+    }
+
+    private suspend fun importWaveExclusively(sourceFile: File, categoryName: String): ImportResult {
         val currentDevice = device ?: return ImportResult.Error("No device loaded")
         if (currentDevice.rootPath.isBlank()) return ImportResult.Error("No device loaded")
 
-        when (val v = AudioImport.validate(sourceFile)) {
+        when (val v = withContext(Dispatchers.IO) { AudioImport.validate(sourceFile) }) {
             is AudioValidationResult.Invalid -> return ImportResult.Error(v.message)
             AudioValidationResult.Valid -> Unit
         }
@@ -358,9 +381,6 @@ class DeviceManager {
         val folderStr = "%02d".format((nextNumber - 1) / 100)
         val fileStr = "%02d".format((nextNumber - 1) % 100)
 
-        val tag = currentDevice.waveLists.wavesByNamePerCategory.keys
-            .firstOrNull { it.name == categoryName }?.order ?: 0
-
         // Use the already-sanitized, 12-char-trimmed name (the device limit) for the on-disk file too,
         // so the audio filename and the metadata name match and both respect the 12-char limit.
         val sanitizedFilename = "$sanitizedName.wav"
@@ -368,17 +388,39 @@ class DeviceManager {
 
         return try {
             val dataFolder = File("${currentDevice.rootPath}/WAVE/DATA/$folderStr")
-            dataFolder.mkdirs()
+            val createdFolder = dataFolder.mkdirs()
             val dataFile = File(dataFolder, sanitizedFilename)
+            fun discardAudio() {
+                dataFile.delete()
+                if (createdFolder) dataFolder.delete()
+            }
             if (dataFile.exists()) {
                 return ImportResult.Error("A file named '$sanitizedFilename' already exists in WAVE/DATA/$folderStr.")
             }
             // Any rate/depth/container the decoders understand is accepted and normalized to the
             // device's 44.1 kHz 16-bit WAV here, so WAVE/DATA only ever holds playable files.
-            val conversionNote = when (val prepared = AudioImport.prepare(sourceFile, dataFile)) {
-                is AudioPrepareResult.Error -> return ImportResult.Error(prepared.message)
+            val conversionNote = when (
+                val prepared = withContext(Dispatchers.IO) { AudioImport.prepare(sourceFile, dataFile) }
+            ) {
+                is AudioPrepareResult.Error -> {
+                    discardAudio()
+                    return ImportResult.Error(prepared.message)
+                }
                 is AudioPrepareResult.Success -> prepared.conversionNote
             }
+
+            // The user can keep working during the conversion, so continue from the device as it is now.
+            val latestDevice = device
+            if (latestDevice == null || latestDevice.rootPath != currentDevice.rootPath) {
+                discardAudio()
+                return ImportResult.Error("The import was cancelled because another device folder was opened.")
+            }
+            if (latestDevice.waves.any { it.name == sanitizedName || it.number == nextNumber }) {
+                discardAudio()
+                return ImportResult.Error("A wave named '$sanitizedName' was added in the meantime. Please try again.")
+            }
+            val tag = latestDevice.waveLists.wavesByNamePerCategory.keys
+                .firstOrNull { it.name == categoryName }?.order ?: 0
 
             val prmFolder = File("${currentDevice.rootPath}/WAVE/PRM/$folderStr")
             prmFolder.mkdirs()
@@ -393,9 +435,9 @@ class DeviceManager {
             )
             xmlParser.writeWaveFile(newWave.toRaw(), prmFile)
 
-            val updatedWaves = currentDevice.waves + newWave
-            val updatedWaveLists = currentDevice.waveLists.withAddedWave(newWave, categoryName)
-            device = currentDevice.copy(waves = updatedWaves, waveLists = updatedWaveLists)
+            val updatedWaves = latestDevice.waves + newWave
+            val updatedWaveLists = latestDevice.waveLists.withAddedWave(newWave, categoryName)
+            device = latestDevice.copy(waves = updatedWaves, waveLists = updatedWaveLists)
 
             writeWaveListIndexFiles(currentDevice.rootPath, updatedWaveLists)
 

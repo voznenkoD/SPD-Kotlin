@@ -21,7 +21,7 @@ sealed class AudioPrepareResult {
  *
  * Any sample rate, bit depth and channel count is accepted; [prepare] normalizes the audio to the
  * device's 44.1 kHz / 16-bit PCM WAV format. Which *containers* can be read is decided by
- * [AudioDecoders] — see [AudioDecoder] for how to add MP3/AAC/FLAC and friends.
+ * [AudioDecoders] — see [AudioDecoder] for how to add one.
  */
 object AudioImport {
 
@@ -39,9 +39,7 @@ object AudioImport {
             return AudioValidationResult.Invalid("File is empty: ${file.name}")
         }
         AudioDecoders.plannedFormatNameFor(file)?.let { formatName ->
-            return AudioValidationResult.Invalid(
-                "$formatName import is not supported yet. Convert the file to WAV or AIFF first."
-            )
+            return AudioValidationResult.Invalid(AudioDecoders.notSupportedYet(formatName))
         }
         val decoder = AudioDecoders.forFile(file)
             ?: return AudioValidationResult.Invalid(
@@ -75,17 +73,26 @@ object AudioImport {
                 return AudioPrepareResult.Error("Audio file contains no samples: ${source.name}")
             }
             DeviceAudioWriter.write(converted, destination)
-            AudioPrepareResult.Success(conversionNote(decoded, converted, source))
+            AudioPrepareResult.Success(conversionNote(decoded, converted, source, decoder.probe(source)))
         } catch (e: AudioDecodeException) {
             runCatching { destination.delete() }
             AudioPrepareResult.Error(e.message ?: "Failed to decode ${source.name}")
+        } catch (e: OutOfMemoryError) {
+            // Compressed files can be small on disk yet hours long.
+            runCatching { destination.delete() }
+            AudioPrepareResult.Error("${source.name} is too long to import")
         } catch (e: Exception) {
             runCatching { destination.delete() }
             AudioPrepareResult.Error("Failed to convert ${source.name}: ${e.message}")
         }
     }
 
-    private fun conversionNote(source: DecodedAudio, converted: DecodedAudio, file: File): String? {
+    private fun conversionNote(
+        source: DecodedAudio,
+        converted: DecodedAudio,
+        file: File,
+        info: SourceAudioInfo?
+    ): String? {
         val changes = buildList {
             if (source.sampleRate != converted.sampleRate) {
                 add("${source.sampleRate} Hz to ${converted.sampleRate} Hz")
@@ -93,12 +100,12 @@ object AudioImport {
             if (source.channelCount != converted.channelCount) {
                 add("${source.channelCount} channels to ${converted.channelCount}")
             }
-            val sourceBits = AudioDecoders.forFile(file)?.probe(file)?.bitsPerSample
+            val sourceBits = info?.bitsPerSample
             if (sourceBits != null && sourceBits != DeviceAudioSpec.BITS_PER_SAMPLE) {
                 add("$sourceBits-bit to ${DeviceAudioSpec.BITS_PER_SAMPLE}-bit")
             }
             if (file.extension.lowercase() !in setOf("wav", "wave")) {
-                add("${file.extension.uppercase()} to WAV")
+                add("${info?.formatName ?: file.extension.uppercase()} to WAV")
             }
         }
         return if (changes.isEmpty()) null else "Converted ${changes.joinToString(", ")}"

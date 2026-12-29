@@ -47,7 +47,9 @@ data class SourceAudioInfo(
     val encoding: String,
     val sampleRate: Int?,
     val bitsPerSample: Int?,
-    val channels: Int?
+    val channels: Int?,
+    /** Name of the format to show the user; null when the file extension already says it. */
+    val formatName: String? = null
 ) {
     fun describe(): String = buildString {
         append(encoding)

@@ -2,9 +2,13 @@ package org.xebia.spdmanager.viewmodel
 
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
+import kotlinx.coroutines.launch
 import org.xebia.spdmanager.model.Wave
 import org.xebia.spdmanager.model.kit.Kit
 import org.xebia.spdmanager.model.kit.pad.Pad
@@ -17,7 +21,9 @@ import java.io.File
 import java.util.concurrent.ConcurrentHashMap
 
 class MainViewModel(
-    val deviceManager: DeviceManager
+    val deviceManager: DeviceManager,
+    // Not tied to the composition: an import must finish even if the user switches screens.
+    private val scope: CoroutineScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 ) {
     private val _selectedKitIndex = MutableStateFlow<Int?>(null)
     val selectedKitIndex: StateFlow<Int?> = _selectedKitIndex.asStateFlow()
@@ -49,6 +55,8 @@ class MainViewModel(
 
     private val _importError = MutableStateFlow<String?>(null)
     val importError: StateFlow<String?> = _importError.asStateFlow()
+
+    val isImporting: StateFlow<Boolean> = deviceManager.isImporting
 
     /** Non-null after an import that had to convert the source format; shown once, then cleared. */
     private val _importNotice = MutableStateFlow<String?>(null)
@@ -162,11 +170,13 @@ class MainViewModel(
     }
 
     fun importWave(sourceFile: File, categoryName: String) {
-        when (val result = deviceManager.importWave(sourceFile, categoryName)) {
-            // A note means the source was not already 44.1 kHz/16-bit WAV; tell the user what the
-            // import changed rather than altering their audio silently.
-            is DeviceManager.ImportResult.Success -> _importNotice.value = result.conversionNote
-            is DeviceManager.ImportResult.Error -> _importError.value = result.message
+        scope.launch {
+            when (val result = deviceManager.importWave(sourceFile, categoryName)) {
+                // A note means the source was not already 44.1 kHz/16-bit WAV; tell the user what the
+                // import changed rather than altering their audio silently.
+                is DeviceManager.ImportResult.Success -> _importNotice.value = result.conversionNote
+                is DeviceManager.ImportResult.Error -> _importError.value = result.message
+            }
         }
     }
 
@@ -376,20 +386,32 @@ class MainViewModel(
     // --- External (OS filesystem) wave-file drop ---
 
     /**
-     * Handle a .wav file dropped from the OS onto a specific pad zone: import it into the Default
+     * Handle an audio file dropped from the OS onto a specific pad zone: import it into the Default
      * category (last in the list, like importWave) and assign the new wave to that pad's main or sub
      * zone. Does nothing if no kit is selected (import is skipped entirely).
      */
     fun dropExternalWaveFileOnPad(padNumber: PadNumber, isMain: Boolean, file: File) {
         val kitIndex = _selectedKitIndex.value ?: return
-        when (val result = deviceManager.importWave(file, "Default")) {
-            is DeviceManager.ImportResult.Success -> {
-                assignWaveToPad(kitIndex, padNumber, isMain, result.wave.number)
-                _importNotice.value = result.conversionNote
+        val kitName = deviceManager.device?.kits?.getOrNull(kitIndex)?.name ?: return
+        scope.launch {
+            when (val result = deviceManager.importWave(file, "Default")) {
+                is DeviceManager.ImportResult.Success -> {
+                    currentKitIndex(kitIndex, kitName)?.let {
+                        assignWaveToPad(it, padNumber, isMain, result.wave.number)
+                    }
+                    _importNotice.value = result.conversionNote
+                }
+                is DeviceManager.ImportResult.Error ->
+                    _importError.value = result.message
             }
-            is DeviceManager.ImportResult.Error ->
-                _importError.value = result.message
         }
+    }
+
+    /** Where the kit the file was dropped on is now; kits can be reordered during a conversion. */
+    private fun currentKitIndex(droppedOnIndex: Int, kitName: String): Int? {
+        val kits = deviceManager.device?.kits.orEmpty()
+        if (kits.getOrNull(droppedOnIndex)?.name == kitName) return droppedOnIndex
+        return kits.indexOfFirst { it.name == kitName }.takeIf { it >= 0 }
     }
 
     /** Hit-test a window-coordinate position against registered pad zones; main is checked first. */

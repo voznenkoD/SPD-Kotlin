@@ -6,6 +6,18 @@ plugins {
     alias(libs.plugins.composeCompiler)
 }
 
+// FFmpeg natives for the OS being built on, like compose.desktop.currentOs: installers are built per OS.
+val ffmpegPlatform: String = run {
+    val os = System.getProperty("os.name").lowercase()
+    val arch = if (System.getProperty("os.arch") in setOf("aarch64", "arm64")) "arm64" else "x86_64"
+    when {
+        os.contains("mac") -> "macosx-$arch"
+        // No Windows ARM build is published.
+        os.contains("windows") -> "windows-x86_64"
+        else -> "linux-$arch"
+    }
+}
+
 kotlin {
     jvm("desktop")
     
@@ -29,6 +41,10 @@ kotlin {
             implementation(libs.kotlinx.coroutines.swing)
             implementation("com.fasterxml.jackson.dataformat:jackson-dataformat-xml:2.18.2")
             implementation("com.fasterxml.jackson.module:jackson-module-kotlin:2.18.2")
+            implementation(libs.ffmpeg)
+            implementation(libs.javacpp)
+            runtimeOnly("org.bytedeco:ffmpeg:${libs.versions.ffmpeg.get()}:$ffmpegPlatform")
+            runtimeOnly("org.bytedeco:javacpp:${libs.versions.javacpp.get()}:$ffmpegPlatform")
             runtimeOnly("org.jetbrains.skiko:skiko-awt-runtime-macos-arm64:0.9.3")
         }
         desktopTest.dependencies {

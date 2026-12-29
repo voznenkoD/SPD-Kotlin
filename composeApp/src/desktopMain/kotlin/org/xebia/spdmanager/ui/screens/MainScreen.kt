@@ -13,6 +13,7 @@ import org.xebia.spdmanager.ui.theme.*
 import org.xebia.spdmanager.LocalDeviceManager
 import org.xebia.spdmanager.model.list.WaveListsHolder
 import org.xebia.spdmanager.service.DeviceManager
+import org.xebia.spdmanager.ui.components.common.BusyIndicator
 import org.xebia.spdmanager.ui.components.common.SelectFolderButton
 import org.xebia.spdmanager.ui.components.kit.DetailsTabs
 import org.xebia.spdmanager.ui.components.lists.ListsScreen
@@ -40,6 +41,7 @@ fun MainScreen() {
     val selectedPadNumber by mainViewModel.selectedPadNumber.collectAsState()
     val isMainSelected by mainViewModel.isMainSelected.collectAsState()
     val importError by mainViewModel.importError.collectAsState()
+    val isImporting by mainViewModel.isImporting.collectAsState()
     val importNotice by mainViewModel.importNotice.collectAsState()
     val deleteConfirm by mainViewModel.deleteConfirm.collectAsState()
     val deleteBlocked by mainViewModel.deleteBlocked.collectAsState()
@@ -206,6 +208,13 @@ fun MainScreen() {
                 rightContent()
             }
         }
+    }
+
+    if (isImporting) {
+        BusyIndicator(
+            text = "Importing wave…",
+            modifier = Modifier.align(Alignment.BottomCenter).padding(bottom = Spacing.xxl)
+        )
     }
 
     val currentDragInfo = dragInfo

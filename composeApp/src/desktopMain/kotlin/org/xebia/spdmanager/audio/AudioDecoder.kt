@@ -7,11 +7,11 @@ import java.io.File
  * knows about a container/codec; everything downstream (resampling, channel fold-down, writing)
  * works on [DecodedAudio] alone.
  *
- * To add a format (MP3, AAC/MP4, FLAC, Ogg):
+ * To add a format:
  *  1. Implement this interface — typically by wrapping a decoder library in [decode], or by simply
  *     adding a `javax.sound.sampled` SPI jar to the desktop runtime classpath, which
  *     [JavaSoundDecoder] picks up automatically without any new code.
- *  2. Register it with [AudioDecoders.register] at startup.
+ *  2. Add it to [AudioDecoders], or register it with [AudioDecoders.register] at startup.
  *  3. Drop its extensions from [AudioDecoders.plannedExtensions] so the "not supported yet" message
  *     stops firing for them.
  */
@@ -33,10 +33,11 @@ interface AudioDecoder {
 
 /**
  * Registry of available [AudioDecoder]s, resolved by file extension. [JavaSoundDecoder] is always
- * present and covers WAV/AIFF/AU plus anything a `javax.sound.sampled` SPI on the classpath adds.
+ * present and covers WAV/AIFF/AU plus anything a `javax.sound.sampled` SPI on the classpath adds;
+ * [FfmpegDecoder] covers the compressed formats.
  */
 object AudioDecoders {
-    private val decoders = mutableListOf<AudioDecoder>(JavaSoundDecoder)
+    private val decoders = mutableListOf<AudioDecoder>(JavaSoundDecoder, FfmpegDecoder)
 
     /** Later registrations win, so a purpose-built decoder can override the Java Sound fallback. */
     fun register(decoder: AudioDecoder) {
@@ -57,16 +58,12 @@ object AudioDecoders {
      * so the user gets a precise message instead of a generic rejection.
      */
     val plannedExtensions: Map<String, String> = mapOf(
-        "mp3" to "MP3",
-        "mp4" to "MP4/AAC",
-        "m4a" to "MP4/AAC",
-        "aac" to "AAC",
-        "ogg" to "Ogg Vorbis",
-        "oga" to "Ogg Vorbis",
         "opus" to "Opus",
-        "flac" to "FLAC",
         "wma" to "Windows Media Audio"
     )
+
+    fun notSupportedYet(formatName: String): String =
+        "$formatName import is not supported yet. Convert the file to WAV or AIFF first."
 
     /** Non-null when [file] is a format on the roadmap that no registered decoder handles yet. */
     fun plannedFormatNameFor(file: File): String? {
